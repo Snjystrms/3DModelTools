@@ -5,6 +5,7 @@ from service import File
 import os
 from OCC.Extend.DataExchange import read_iges_file, read_step_file, read_stl_file, write_stl_file
 from service.stl2gltf import stl_to_gltf
+from service.ply2gltf import ply_to_gltf
 from service.GltfPipeline import gltf_pipeline, obj2gltf, fbx2gltf
 
 
@@ -187,6 +188,47 @@ class FbxModel(BaseModel):
         return convert_gltf_path
 
 
+class PlyModel(BaseModel):
+    def __init__(self):
+        super(PlyModel, self).__init__()
+        self.ext = ['ply']
+
+    @staticmethod
+    def convert_ply_to_gltf(file_path, is_bin=False, need_draco=True):
+        # 1. convert PLY to gltf
+        if is_bin:
+            convert_gltf_path = file_path + '.glb'
+            # for draco
+            dist_convert_gltf_path = file_path + '.draco' + '.glb'
+            ply_to_gltf(file_path, convert_gltf_path, is_bin)
+            convert_gltf_bin_path = ""
+        else:
+            output_path = os.path.dirname(file_path)
+            # for draco
+            ply_to_gltf(file_path, output_path, is_bin)
+            dist_convert_gltf_path = file_path + '.gltf'
+            convert_gltf_path = os.path.join(output_path, 'out.gltf')
+            convert_gltf_bin_path = os.path.join(output_path, 'out.bin')
+        # 2. gltf-pipeline
+        if need_draco:
+            try:
+                if not gltf_pipeline(convert_gltf_path, dist_convert_gltf_path, is_bin):
+                    raise ConvertException('ply convert draco gltf fail, file:' + convert_gltf_path)
+            finally:
+                PlyModel.clear_file(convert_gltf_path)
+                if convert_gltf_bin_path:
+                    PlyModel.clear_file(convert_gltf_bin_path)
+        else:
+            # no draco no out_convert_gltf_path
+            dist_convert_gltf_path = convert_gltf_path
+
+        return dist_convert_gltf_path
+
+    def handler(self, file_path, is_bin=False, need_draco=True):
+        super(PlyModel, self).handler(file_path, is_bin, need_draco)
+        return self.convert_ply_to_gltf(file_path, is_bin, need_draco)
+
+
 class ModelFactory:
     @staticmethod
     def make_model(file_type):
@@ -200,6 +242,8 @@ class ModelFactory:
             return ObjModel()
         elif file_type == 'fbx':
             return FbxModel()
+        elif file_type == 'ply':
+            return PlyModel()
         else:
             raise ConvertException(file_type + ' model is not support')
 
@@ -207,7 +251,7 @@ class ModelFactory:
 def convert_by_type(file_type, file_path, is_bin=False, need_draco=True):
     file_type = file_type.lower()
     # 1. check file_type
-    if file_type not in ['stl', 'stp', 'iges', 'obj', 'fbx']:
+    if file_type not in ['stl', 'stp', 'iges', 'obj', 'fbx', 'ply']:
         raise ConvertException('convert file type is not support, type:' + file_type)
     result = False
     # 1.1 check file_path
@@ -220,3 +264,4 @@ def convert_by_type(file_type, file_path, is_bin=False, need_draco=True):
     return result
 
 # ########## model convert end
+# Convert WITHOUT compression

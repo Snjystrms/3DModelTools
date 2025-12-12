@@ -11,10 +11,16 @@ from rpc import converter_pb2
 from rpc import converter_pb2_grpc
 from service import upload
 from service import Convert
+from service.hash_storage import HashStorage
+from service.hash_utils import get_file_hash
 from exception.ConvertException import ConvertException
 
 
 class ConverterService(converter_pb2_grpc.ConverterServicer):
+
+    def __init__(self):
+        """Initialize converter service with hash storage for deduplication."""
+        self.hash_storage = HashStorage()
 
     def convertToGltf(self, request, context):
         up_service = upload.Upload()
@@ -41,8 +47,100 @@ class ConverterService(converter_pb2_grpc.ConverterServicer):
             else:
                 source_model_path = up_service.get_save_path()
 
+            # Step 3: Raw File Hashing (Dedup Step 1)
+            try:
+                raw_file_hash = up_service.get_file_hash(source_model_path)
+                file_size = os.path.getsize(source_model_path) if os.path.exists(source_model_path) else None
+                
+                # Check if this file was already processed
+                existing_record = self.hash_storage.check_raw_file_hash(
+                    raw_file_hash, 
+                    file_format=request.type,
+                    file_size=file_size
+                )
+                
+                if existing_record:
+                    existing_glb_path = existing_record.get("glb_path")
+                    if existing_glb_path and os.path.exists(existing_glb_path):
+                        print(f"Deduplication Step 1: Found existing GLB for hash {raw_file_hash[:16]}...")
+                        # Return existing GLB without processing
+                        result_file_path = existing_glb_path
+                        
+                        # Handle zip if needed
+                        if not (request.isBin and request.noZip):
+                            import shutil
+                            # Copy existing GLB to temp location for zipping
+                            temp_glb = os.path.join(up_service.get_save_dir(), os.path.basename(existing_glb_path))
+                            shutil.copy2(existing_glb_path, temp_glb)
+                            result_file_path = up_service.zip_source_dir(['glb']).get_source_zip_path()
+                        
+                        print("receive and handle ", request.type, up_service.get_save_path(), up_service.is_zip(),
+                              'found source file', source_model_path, 'using existing GLB', result_file_path,
+                              "zip size:",
+                              ((os.path.getsize(result_file_path) / 1024 / 1024) if os.path.exists(result_file_path) else 'None'),
+                              "Mb")
+                        
+                        with open(result_file_path, 'rb') as f:
+                            response = converter_pb2.convertResp(file=f.read())
+                        return response
+            except Exception as hash_err:
+                print(f"Warning: Hash check failed, continuing with conversion: {hash_err}")
+
             # convert and clear source_model, then zip and response
             result = model.handler(source_model_path, request.isBin, request.needDraco)
+            
+            # Step 8: Optimized File Hashing (Dedup Step 2)
+            # Check if optimized GLB already exists (even if source was different)
+            final_result = result
+            try:
+                if os.path.exists(result):
+                    optimized_hash = get_file_hash(result)
+                    existing_optimized = self.hash_storage.check_optimized_glb_hash(optimized_hash)
+                    
+                    if existing_optimized:
+                        existing_path = existing_optimized.get("glb_path")
+                        if existing_path and os.path.exists(existing_path):
+                            print(f"Deduplication Step 2: Found existing optimized GLB for hash {optimized_hash[:16]}...")
+                            # Use existing optimized GLB, clean up newly created one
+                            if result != existing_path:
+                                try:
+                                    os.remove(result)
+                                except:
+                                    pass
+                            final_result = existing_path
+                        else:
+                            # Existing record but file missing, store new one
+                            file_size = os.path.getsize(result) if os.path.exists(result) else None
+                            self.hash_storage.store_optimized_glb_hash(
+                                optimized_hash,
+                                result,
+                                file_size=file_size
+                            )
+                            print(f"Stored optimized GLB hash: {optimized_hash[:16]}...")
+                    else:
+                        # Store new optimized GLB hash
+                        file_size = os.path.getsize(result) if os.path.exists(result) else None
+                        self.hash_storage.store_optimized_glb_hash(
+                            optimized_hash,
+                            result,
+                            file_size=file_size
+                        )
+                        print(f"Stored optimized GLB hash: {optimized_hash[:16]}...")
+                    
+                    # Also store raw file hash -> optimized GLB mapping
+                    try:
+                        self.hash_storage.store_raw_file_hash(
+                            raw_file_hash,
+                            final_result,
+                            file_format=request.type,
+                            file_size=os.path.getsize(source_model_path) if os.path.exists(source_model_path) else None
+                        )
+                    except:
+                        pass  # If raw_file_hash wasn't set, skip
+            except Exception as hash_err:
+                print(f"Warning: Optimized hash check failed: {hash_err}")
+            
+            result = final_result
 
             # special logic, if convert to glb, only zip glb file
             zip_source_ext = None

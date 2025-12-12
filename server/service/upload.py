@@ -3,6 +3,7 @@ import shutil
 import time
 import os.path
 import zipfile
+from service.hash_utils import get_file_hash
 
 
 class Upload:
@@ -120,3 +121,21 @@ class Upload:
         for i in range(0, len(dirs)):
             files.extend(self._save_dir_file_list(dirs[i]))
         return files
+    
+    def get_file_hash(self, file_path=None):
+        """
+        Generate SHA-256 hash of uploaded file (for Dedup Step 1).
+        
+        Args:
+            file_path (str, optional): Path to file. If None, uses self.save_path
+            
+        Returns:
+            str: SHA-256 hash in hexadecimal format
+        """
+        if file_path is None:
+            file_path = self.save_path
+        
+        if not file_path or not os.path.exists(file_path):
+            raise ValueError(f"File path is invalid or file doesn't exist: {file_path}")
+        
+        return get_file_hash(file_path)

@@ -1,3 +1,8 @@
 *.pyc
 uploads/
 .idea/
+__pycache__/
+*.glb
+*.gltf
+hash_storage/
+*.processed.glb
